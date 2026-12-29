@@ -5,153 +5,185 @@ import math
 
 ROOT = Path(__file__).resolve().parent.parent
 
-INPUT_PATH = (
+INPUT_DIR = (
     ROOT / "screenshots" / "samples"
     / "symbol_crops" / "batch_test"
-    / "encounter_region_07_crop.png"
 )
 
-OUTPUT_PATH = (
+OUTPUT_DIR = (
     ROOT / "screenshots" / "samples"
-    / "symbol_debug" / "contour_join_test.png"
+    / "symbol_debug" / "batch_contour_join"
 )
 
 KERNEL_SIZES = [3, 5, 7, 9, 13]
 
+COLUMNS = 4
+CELL_SIZE = 240
+LABEL_HEIGHT = 30
+
 
 def analyze_contours():
 
-    image = cv2.imread(str(INPUT_PATH))
+    image_paths = sorted(INPUT_DIR.glob("*.png"))
 
-    if image is None:
-        print("Could not load sample image.")
+    if not image_paths:
+        print("No PNG images found.")
         return
 
-    gray = cv2.cvtColor(
-        image,
-        cv2.COLOR_BGR2GRAY
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
     )
 
-    blurred = cv2.GaussianBlur(
-        gray,
-        (5, 5),
-        0
-    )
-
-    edges = cv2.Canny(
-        blurred,
-        40,
-        100
-    )
-
-    columns = 2
-    cell_size = 300
-    label_height = 30
-    rows = math.ceil(len(KERNEL_SIZES) / columns)
-
-    sheet = np.full(
-        (
-            rows * (cell_size + label_height),
-            columns * cell_size,
-            3
-        ),
-        255,
-        dtype=np.uint8
-    )
-
-    print("\nEFA - CONTOUR JOIN ANALYZER")
+    print("\nEFA - BATCH CONTOUR JOIN ANALYZER")
     print("--------------------------------")
 
-    for index, size in enumerate(KERNEL_SIZES):
+    for size in KERNEL_SIZES:
+
+        results = []
+
+        rows = math.ceil(len(image_paths) / COLUMNS)
+
+        sheet = np.full(
+            (
+                rows * (CELL_SIZE + LABEL_HEIGHT),
+                COLUMNS * CELL_SIZE,
+                3
+            ),
+            255,
+            dtype=np.uint8
+        )
+
+        print(f"\nKERNEL: {size}x{size}")
+        print("--------------------------------")
 
         kernel = cv2.getStructuringElement(
             cv2.MORPH_ELLIPSE,
             (size, size)
         )
 
-        joined = cv2.morphologyEx(
-            edges,
-            cv2.MORPH_CLOSE,
-            kernel
-        )
+        for index, image_path in enumerate(image_paths):
 
-        contours, _ = cv2.findContours(
-            joined,
-            cv2.RETR_EXTERNAL,
-            cv2.CHAIN_APPROX_SIMPLE
-        )
+            image = cv2.imread(str(image_path))
 
-        candidates = [
-            contour for contour in contours
-            if cv2.contourArea(contour) >= 100
-        ]
+            if image is None:
+                print(f"Could not load: {image_path.name}")
+                continue
 
-        candidates.sort(
-            key=cv2.contourArea,
-            reverse=True
-        )
+            gray = cv2.cvtColor(
+                image,
+                cv2.COLOR_BGR2GRAY
+            )
 
-        overlay = image.copy()
+            blurred = cv2.GaussianBlur(
+                gray,
+                (5, 5),
+                0
+            )
 
-        for contour in candidates:
+            edges = cv2.Canny(
+                blurred,
+                40,
+                100
+            )
+
+            joined = cv2.morphologyEx(
+                edges,
+                cv2.MORPH_CLOSE,
+                kernel
+            )
+
+            contours, _ = cv2.findContours(
+                joined,
+                cv2.RETR_EXTERNAL,
+                cv2.CHAIN_APPROX_SIMPLE
+            )
+
+            candidates = [
+                contour for contour in contours
+                if cv2.contourArea(contour) >= 100
+            ]
+
+            candidates.sort(
+                key=cv2.contourArea,
+                reverse=True
+            )
+
+            overlay = image.copy()
+
             cv2.drawContours(
                 overlay,
-                [contour],
+                candidates,
                 -1,
                 (0, 255, 0),
                 2
             )
 
-        print(f"\nKernel: {size}x{size}")
-        print(f"Detected contours: {len(candidates)}")
+            count = len(candidates)
 
-        for number, contour in enumerate(
-            candidates[:5], start=1
-        ):
-            x, y, w, h = cv2.boundingRect(contour)
-
-            print(
-                f"  {number}. "
-                f"Area={cv2.contourArea(contour):.0f} | "
-                f"Size={w}x{h}"
+            largest_area = (
+                cv2.contourArea(candidates[0])
+                if candidates else 0
             )
 
-        resized = cv2.resize(
-            overlay,
-            (cell_size, cell_size)
+            results.append({
+                "name": image_path.name,
+                "count": count,
+                "largest_area": largest_area
+            })
+
+            print(
+                f"{image_path.name} | "
+                f"Contours: {count} | "
+                f"Largest area: {largest_area:.0f}"
+            )
+
+            resized = cv2.resize(
+                overlay,
+                (CELL_SIZE, CELL_SIZE)
+            )
+
+            row = index // COLUMNS
+            col = index % COLUMNS
+
+            x = col * CELL_SIZE
+            y = row * (CELL_SIZE + LABEL_HEIGHT)
+
+            sheet[
+                y:y + CELL_SIZE,
+                x:x + CELL_SIZE
+            ] = resized
+
+            cv2.putText(
+                sheet,
+                f"{image_path.stem} | C:{count}",
+                (x + 5, y + CELL_SIZE + 20),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (0, 0, 0),
+                1
+            )
+
+        output_path = OUTPUT_DIR / f"kernel_{size:02d}.png"
+
+        cv2.imwrite(
+            str(output_path),
+            sheet
         )
 
-        row = index // columns
-        col = index % columns
+        if results:
+            counts = [item["count"] for item in results]
 
-        x = col * cell_size
-        y = row * (cell_size + label_height)
+            print("\nKERNEL SUMMARY")
+            print(f"Frames analyzed: {len(results)}")
+            print(f"Average contours: {np.mean(counts):.2f}")
+            print(f"Minimum contours: {min(counts)}")
+            print(f"Maximum contours: {max(counts)}")
 
-        sheet[
-            y:y + cell_size,
-            x:x + cell_size
-        ] = resized
-
-        cv2.putText(
-            sheet,
-            f"Kernel {size}x{size}",
-            (x + 8, y + cell_size + 20),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (0, 0, 0),
-            1
-        )
-
-    OUTPUT_PATH.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    cv2.imwrite(str(OUTPUT_PATH), sheet)
+        print(f"Saved: {output_path}")
 
     print("\n--------------------------------")
-    print(f"Saved: {OUTPUT_PATH}")
-    print("CONTOUR JOIN TEST COMPLETED")
+    print("BATCH CONTOUR JOIN TEST COMPLETED")
 
 
 if __name__ == "__main__":
