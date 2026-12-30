@@ -18,19 +18,49 @@ The project uses image processing techniques to inspect encounter visuals, detec
 - Desktop dashboard
 - Encounter statistics tracking
 
+
 ## Recognition Goals
 
-EFA is being developed to distinguish:
+EFA is being developed to identify four encounter rarity classes:
 
-- Common
-- Rare
-- Legendary
-- Mythic
-- Shiny Eleons
+| Rarity | Known Emblem Design | Known Color |
+|---|---|---|
+| Common | Reference emblem design | Silver / Gray |
+| Rare | 5-point star | Blue |
+| Legendary | 8-point design | Gold / Yellow |
+| Mythic | Distinct 8-point design | Cyan / Purple |
 
-Rarity recognition will consider emblem geometry and color. Shiny detection is treated separately, using the visual effects surrounding the Eleon.
+Rarity recognition will combine emblem geometry and color.
 
-**Note:** Recognition and classification are still experimental and require further validation using real encounter samples.
+### Common Geometry Baseline
+
+Initial contour analysis has been performed on two separate Common encounters.
+
+Observed measurements from the current 600x600 symbol crops:
+
+- Combined convex hull: approximately 7 polygon vertices.
+- Hull area: approximately 68,200–68,600 pixels in stable frames.
+- Bounding box: approximately 306–313 pixels wide and 359–367 pixels tall.
+- Circularity: approximately 0.856–0.859.
+
+These measurements are experimental reference values, not universal shape definitions. The seven hull vertices do not represent the actual number of star points.
+
+### Remaining Recognition Work
+
+- Validate the geometric features of Rare emblems.
+- Identify distinguishing shape features between Legendary and Mythic.
+- Validate color thresholds using real encounter samples.
+- Improve handling of incomplete animation frames and background effects.
+- Test recognition across multiple independent encounters.
+
+### Shiny Detection
+
+Shiny is treated as a separate Eleon property, not an encounter rarity class.
+
+It will be identified through the star particles or aura surrounding the actual Eleon.
+
+Recognition and classification remain experimental and require further validation using real encounter samples.
+
 
 ## Technologies
 
