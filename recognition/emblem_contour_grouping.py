@@ -1,19 +1,18 @@
+
 """
 EFA - EMBLEM CONTOUR GROUPING
 
-Phase 4: Experimental grouping of emblem fragments.
+Phase 4: Spatial relationship analysis.
 
-Uses K5 edge-assembly candidates from the existing
-grayscale contour assembler.
-
-Groups central, sufficiently large candidates into
-a combined diagnostic mask.
+Analyzes relationships between grayscale contour
+candidates without assuming that one contour is
+the complete emblem.
 
 Does not:
 - Use rarity-specific color segmentation.
 - Classify rarity.
 - Modify production masks.
-- Modify existing classifiers.
+- Treat contour groups as actual emblem points.
 - Automatically approve a production boundary.
 """
 
@@ -49,10 +48,15 @@ CANNY_UPPER = 150
 
 CLOSING_KERNEL = 5
 
-# Initial experimental filters.
-# These are diagnostic thresholds, not final rules.
-MIN_CANDIDATE_AREA = 1000
-MAX_CENTER_DISTANCE_RATIO = 0.28
+MIN_CANDIDATE_AREA = 300
+MIN_BBOX_DIMENSION = 20
+
+# Maximum permitted gap between candidate bounding boxes.
+MAX_BBOX_GAP_RATIO = 0.035
+
+# Broad candidates are reported separately so they
+# cannot connect unrelated candidates in a group.
+MAX_BBOX_COVERAGE = 0.42
 
 
 def load_roi(path):
@@ -95,7 +99,7 @@ def create_edges(image):
     )
 
 
-def create_candidates(edges):
+def create_candidates(edges, image_shape):
 
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE,
@@ -115,216 +119,353 @@ def create_candidates(edges):
         cv2.CHAIN_APPROX_SIMPLE
     )
 
-    return closed, contours
-
-
-def describe_candidate(contour, index, center):
-
-    area = float(
-        cv2.contourArea(contour)
-    )
-
-    x, y, width, height = (
-        cv2.boundingRect(contour)
-    )
-
-    moments = cv2.moments(contour)
-
-    if moments["m00"] != 0:
-
-        cx = (
-            moments["m10"] /
-            moments["m00"]
-        )
-
-        cy = (
-            moments["m01"] /
-            moments["m00"]
-        )
-
-    else:
-
-        cx = x + width / 2
-        cy = y + height / 2
-
-    distance = float(
-        np.hypot(
-            cx - center[0],
-            cy - center[1]
-        )
-    )
-
-    return {
-        "index": index,
-        "contour": contour,
-        "area": area,
-        "bbox": (x, y, width, height),
-        "center": (cx, cy),
-        "distance": distance,
-        "aspect": (
-            width / height
-            if height else 0
-        )
-    }
-
-
-def select_candidates(records, image_shape):
-
     height, width = image_shape[:2]
 
-    center = (
-        width / 2,
-        height / 2
-    )
+    image_area = width * height
 
-    max_distance = (
-        np.hypot(width, height) *
-        MAX_CENTER_DISTANCE_RATIO
-    )
+    candidates = []
 
-    selected = []
-    rejected = []
+    for contour in contours:
 
-    for record in records:
+        area = float(
+            cv2.contourArea(contour)
+        )
 
-        reasons = []
+        if area < MIN_CANDIDATE_AREA:
+            continue
 
-        if record["area"] < MIN_CANDIDATE_AREA:
-            reasons.append("AREA_TOO_SMALL")
+        x, y, box_width, box_height = (
+            cv2.boundingRect(contour)
+        )
 
-        if record["distance"] > max_distance:
-            reasons.append("TOO_FAR_FROM_CENTER")
+        if (
+            box_width < MIN_BBOX_DIMENSION
+            or box_height < MIN_BBOX_DIMENSION
+        ):
+            continue
 
-        if reasons:
-            rejected.append(
-                (record, reasons)
+        moments = cv2.moments(contour)
+
+        if moments["m00"] != 0:
+
+            cx = (
+                moments["m10"] /
+                moments["m00"]
             )
+
+            cy = (
+                moments["m01"] /
+                moments["m00"]
+            )
+
         else:
-            selected.append(record)
 
-    return selected, rejected, center, max_distance
+            cx = x + box_width / 2
+            cy = y + box_height / 2
 
+        bbox_area = box_width * box_height
 
-def build_grouped_mask(image_shape, selected):
+        candidates.append({
+            "contour": contour,
+            "area": area,
+            "bbox": (
+                x,
+                y,
+                box_width,
+                box_height
+            ),
+            "center": (
+                float(cx),
+                float(cy)
+            ),
+            "aspect_ratio": (
+                box_width / box_height
+            ),
+            "bbox_coverage": (
+                bbox_area / image_area
+            )
+        })
 
-    height, width = image_shape[:2]
-
-    mask = np.zeros(
-        (height, width),
-        dtype=np.uint8
+    candidates.sort(
+        key=lambda item: item["area"],
+        reverse=True
     )
 
-    for record in selected:
+    for index, candidate in enumerate(
+        candidates,
+        start=1
+    ):
+        candidate["id"] = index
 
-        cv2.drawContours(
-            mask,
-            [record["contour"]],
-            -1,
-            255,
-            thickness=cv2.FILLED
+    return closed, candidates
+
+
+def calculate_bbox_gap(first, second):
+
+    ax, ay, aw, ah = first["bbox"]
+    bx, by, bw, bh = second["bbox"]
+
+    a_right = ax + aw
+    a_bottom = ay + ah
+
+    b_right = bx + bw
+    b_bottom = by + bh
+
+    gap_x = max(
+        0,
+        bx - a_right,
+        ax - b_right
+    )
+
+    gap_y = max(
+        0,
+        by - a_bottom,
+        ay - b_bottom
+    )
+
+    return float(
+        np.hypot(gap_x, gap_y)
+    )
+
+
+def calculate_center_distance(first, second):
+
+    ax, ay = first["center"]
+    bx, by = second["center"]
+
+    return float(
+        np.hypot(
+            ax - bx,
+            ay - by
         )
-
-    return mask
-
-
-def measure_mask(mask):
-
-    foreground = (
-        mask > 0
     )
 
-    area = int(
-        np.count_nonzero(foreground)
-    )
 
-    if area == 0:
+def build_spatial_groups(candidates, max_gap):
 
-        return {
-            "area": 0,
-            "bbox": None,
-            "fill_ratio": 0.0,
-            "components": 0
-        }
+    usable = [
+        candidate
+        for candidate in candidates
+        if candidate["bbox_coverage"] < MAX_BBOX_COVERAGE
+    ]
 
-    ys, xs = np.where(foreground)
+    broad = [
+        candidate
+        for candidate in candidates
+        if candidate["bbox_coverage"] >= MAX_BBOX_COVERAGE
+    ]
 
-    x1 = int(xs.min())
-    x2 = int(xs.max())
-
-    y1 = int(ys.min())
-    y2 = int(ys.max())
-
-    bbox_width = x2 - x1 + 1
-    bbox_height = y2 - y1 + 1
-
-    bbox_area = (
-        bbox_width * bbox_height
-    )
-
-    component_count, _ = (
-        cv2.connectedComponents(
-            mask,
-            connectivity=8
-        )
-    )
-
-    return {
-        "area": area,
-        "bbox": (
-            x1,
-            y1,
-            bbox_width,
-            bbox_height
-        ),
-        "fill_ratio": (
-            area / bbox_area
-            if bbox_area else 0
-        ),
-        "components": component_count - 1
+    parent = {
+        candidate["id"]: candidate["id"]
+        for candidate in usable
     }
 
+    def find(item):
 
-def save_outputs(name, image, selected, mask):
+        while parent[item] != item:
+
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+
+        return item
+
+    def union(first, second):
+
+        root_a = find(first)
+        root_b = find(second)
+
+        if root_a != root_b:
+            parent[root_b] = root_a
+
+    relationships = []
+
+    for index, first in enumerate(usable):
+
+        for second in usable[index + 1:]:
+
+            gap = calculate_bbox_gap(
+                first,
+                second
+            )
+
+            center_distance = calculate_center_distance(
+                first,
+                second
+            )
+
+            connected = gap <= max_gap
+
+            relationships.append({
+                "first": first["id"],
+                "second": second["id"],
+                "bbox_gap": gap,
+                "center_distance": center_distance,
+                "connected": connected
+            })
+
+            if connected:
+
+                union(
+                    first["id"],
+                    second["id"]
+                )
+
+    grouped = {}
+
+    for candidate in usable:
+
+        root = find(
+            candidate["id"]
+        )
+
+        grouped.setdefault(
+            root,
+            []
+        ).append(candidate)
+
+    groups = []
+
+    for members in grouped.values():
+
+        members.sort(
+            key=lambda item: item["id"]
+        )
+
+        groups.append(members)
+
+    groups.sort(
+        key=lambda group: (
+            -len(group),
+            group[0]["id"]
+        )
+    )
+
+    return groups, broad, relationships
+
+
+def calculate_group_bbox(group):
+
+    boxes = [
+        candidate["bbox"]
+        for candidate in group
+    ]
+
+    left = min(
+        box[0]
+        for box in boxes
+    )
+
+    top = min(
+        box[1]
+        for box in boxes
+    )
+
+    right = max(
+        box[0] + box[2]
+        for box in boxes
+    )
+
+    bottom = max(
+        box[1] + box[3]
+        for box in boxes
+    )
+
+    return (
+        left,
+        top,
+        right - left,
+        bottom - top
+    )
+
+
+def save_overlay(name, image, groups, broad):
 
     preview = image.copy()
 
-    for record in selected:
+    for group_index, group in enumerate(
+        groups,
+        start=1
+    ):
 
-        cv2.drawContours(
+        bbox = calculate_group_bbox(group)
+
+        x, y, width, height = bbox
+
+        # Candidate outlines.
+        for candidate in group:
+
+            cv2.drawContours(
+                preview,
+                [candidate["contour"]],
+                -1,
+                (0, 255, 0),
+                2
+            )
+
+            cx, cy = candidate["center"]
+
+            cv2.putText(
+                preview,
+                str(candidate["id"]),
+                (
+                    int(cx),
+                    int(cy)
+                ),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (0, 255, 0),
+                1
+            )
+
+        # Group bounding box.
+        cv2.rectangle(
             preview,
-            [record["contour"]],
-            -1,
-            (0, 255, 0),
+            (x, y),
+            (x + width, y + height),
+            (0, 255, 255),
             2
-        )
-
-        x, y, width, height = (
-            record["bbox"]
         )
 
         cv2.putText(
             preview,
-            str(record["index"]),
-            (x, max(y - 5, 15)),
+            f"G{group_index}",
+            (x, max(y - 8, 15)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 255),
+            2
+        )
+
+    # Broad candidates are displayed separately.
+    for candidate in broad:
+
+        cv2.drawContours(
+            preview,
+            [candidate["contour"]],
+            -1,
+            (0, 0, 255),
+            2
+        )
+
+        x, y, width, height = candidate["bbox"]
+
+        cv2.putText(
+            preview,
+            f"B{candidate['id']}",
+            (x, max(y - 8, 15)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
-            (0, 255, 0),
+            (0, 0, 255),
             1
         )
 
-    cv2.imwrite(
-        str(
-            OUTPUT_DIR /
-            f"{name.lower()}_grouped_mask.png"
-        ),
-        mask
+    output_path = (
+        OUTPUT_DIR /
+        f"{name.lower()}_spatial_groups.png"
     )
 
     cv2.imwrite(
-        str(
-            OUTPUT_DIR /
-            f"{name.lower()}_grouped_overlay.png"
-        ),
+        str(output_path),
         preview
     )
 
@@ -337,53 +478,30 @@ def analyze_reference(name, filename):
 
     edges = create_edges(image)
 
-    _, contours = create_candidates(edges)
+    closed, candidates = create_candidates(
+        edges,
+        image.shape
+    )
 
     height, width = image.shape[:2]
 
-    center = (
-        width / 2,
-        height / 2
+    max_gap = (
+        np.hypot(width, height) *
+        MAX_BBOX_GAP_RATIO
     )
 
-    records = []
-
-    for index, contour in enumerate(contours):
-
-        records.append(
-            describe_candidate(
-                contour,
-                index,
-                center
-            )
-        )
-
-    records.sort(
-        key=lambda item: item["area"],
-        reverse=True
-    )
-
-    selected, rejected, center, max_distance = (
-        select_candidates(
-            records,
-            image.shape
+    groups, broad, relationships = (
+        build_spatial_groups(
+            candidates,
+            max_gap
         )
     )
 
-    grouped_mask = build_grouped_mask(
-        image.shape,
-        selected
-    )
-
-    measurements = measure_mask(
-        grouped_mask
-    )
-
-    save_outputs(
+    save_overlay(
         name,
         image,
-        selected,
-        grouped_mask
+        groups,
+        broad
     )
 
     print()
@@ -391,64 +509,99 @@ def analyze_reference(name, filename):
     print(f"REFERENCE: {name}")
     print("=" * 68)
 
-    print(f"ROI dimensions: {width} x {height}")
-    print(f"ROI center: {center}")
     print(
-        f"Maximum center distance: "
-        f"{max_distance:.1f}"
+        f"ROI dimensions: {width} x {height}"
     )
 
-    print(f"\nTotal candidates: {len(records)}")
-    print(f"Selected candidates: {len(selected)}")
-    print(f"Rejected candidates: {len(rejected)}")
+    print(
+        f"Total candidates: {len(candidates)}"
+    )
 
-    print("\nSELECTED CANDIDATES")
+    print(
+        f"Usable candidates: "
+        f"{len(candidates) - len(broad)}"
+    )
 
-    for record in selected:
+    print(
+        f"Broad candidates: {len(broad)}"
+    )
 
-        print(
-            f"  #{record['index']:02d} "
-            f"Area={record['area']:.1f} "
-            f"Distance={record['distance']:.1f} "
-            f"Aspect={record['aspect']:.3f} "
-            f"BBox={record['bbox']}"
+    print(
+        f"Maximum bounding-box gap: "
+        f"{max_gap:.2f}"
+    )
+
+    print("\nCANDIDATES")
+
+    for candidate in candidates:
+
+        x, y, box_width, box_height = (
+            candidate["bbox"]
         )
 
-    print("\nREJECTED CANDIDATES")
-
-    for record, reasons in rejected:
-
         print(
-            f"  #{record['index']:02d} "
-            f"Area={record['area']:.1f} "
-            f"Distance={record['distance']:.1f} "
-            f"Reason={', '.join(reasons)}"
+            f"  #{candidate['id']:02d} "
+            f"Area={candidate['area']:.1f} "
+            f"BBox=({x},{y},{box_width},{box_height}) "
+            f"Coverage={candidate['bbox_coverage']:.3f}"
         )
 
-    print("\nGROUPED MASK MEASUREMENTS")
+    print("\nSPATIAL GROUPS")
+
+    for index, group in enumerate(
+        groups,
+        start=1
+    ):
+
+        bbox = calculate_group_bbox(group)
+
+        members = [
+            candidate["id"]
+            for candidate in group
+        ]
+
+        print(
+            f"  Group {index}: "
+            f"Members={members} "
+            f"Count={len(group)} "
+            f"BBox={bbox}"
+        )
+
+    print("\nBROAD CANDIDATES")
+
+    if not broad:
+        print("  None")
+
+    for candidate in broad:
+
+        print(
+            f"  #{candidate['id']:02d} "
+            f"Area={candidate['area']:.1f} "
+            f"Coverage={candidate['bbox_coverage']:.3f} "
+            f"BBox={candidate['bbox']}"
+        )
+
+    connected_pairs = [
+        item
+        for item in relationships
+        if item["connected"]
+    ]
+
+    print("\nSPATIAL RELATIONSHIPS")
 
     print(
-        f"  Foreground area: "
-        f"{measurements['area']}"
+        f"  Connected candidate pairs: "
+        f"{len(connected_pairs)}"
     )
 
     print(
-        f"  Bounding box: "
-        f"{measurements['bbox']}"
+        f"  Total candidate pairs examined: "
+        f"{len(relationships)}"
     )
 
     print(
-        f"  Fill ratio: "
-        f"{measurements['fill_ratio']:.4f}"
-    )
-
-    print(
-        f"  Connected components: "
-        f"{measurements['components']}"
-    )
-
-    print(
-        f"\nSaved diagnostic masks for {name}."
+        f"\nSaved overlay: "
+        f"{name.lower()}_spatial_groups.png"
     )
 
 
@@ -459,23 +612,19 @@ def main():
         exist_ok=True
     )
 
-    print("EFA - EMBLEM CONTOUR GROUPING")
+    print("EFA - SPATIAL EMBLEM GROUPING")
     print("=" * 68)
 
-    print("Source: grayscale Canny edges")
+    print("Evidence: grayscale Canny edges")
+    print(f"Canny: {CANNY_LOWER}/{CANNY_UPPER}")
     print(f"Closing kernel: {CLOSING_KERNEL}")
-    print(
-        f"Minimum candidate area: "
-        f"{MIN_CANDIDATE_AREA}"
-    )
-    print(
-        f"Center distance ratio: "
-        f"{MAX_CENTER_DISTANCE_RATIO}"
-    )
+    print(f"Minimum candidate area: {MIN_CANDIDATE_AREA}")
+    print(f"Maximum bbox gap ratio: {MAX_BBOX_GAP_RATIO}")
+    print(f"Broad candidate threshold: {MAX_BBOX_COVERAGE}")
 
-    print("Classification: DISABLED")
+    print("\nClassification: DISABLED")
     print("Production masks: NOT GENERATED")
-    print("Existing classifiers modified: NO")
+    print("Production classifiers: NOT MODIFIED")
 
     for name, filename in REFERENCES.items():
 
@@ -486,7 +635,7 @@ def main():
 
     print()
     print("=" * 68)
-    print("CONTOUR GROUPING EXPERIMENT COMPLETE")
+    print("SPATIAL GROUPING ANALYSIS COMPLETE")
     print(f"Output: {OUTPUT_DIR}")
     print("=" * 68)
 

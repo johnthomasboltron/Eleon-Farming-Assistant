@@ -227,8 +227,24 @@ def extract_shape_features(image):
             "status": "NO_SILHOUETTE",
             "component_count": 0,
             "components": [],
-            "emblem_mask": None
+            "emblem_mask": None,
+            "largest_component_ratio": 0.0
         }
+
+    # Measure how much of the detected mask is
+    # dominated by its largest connected component.
+    component_areas = [
+        component["area"]
+        for component in components
+    ]
+
+    total_component_area = sum(component_areas)
+
+    largest_component_ratio = (
+        max(component_areas) / total_component_area
+        if total_component_area > 0
+        else 0.0
+    )
 
     # Aggregate component boundaries.
     ys, xs = np.where(
@@ -273,6 +289,11 @@ def extract_shape_features(image):
         ) if bbox_area else 0.0,
 
         "total_component_area": total_area,
+
+        "largest_component_ratio": round(
+            largest_component_ratio,
+            4
+        ),
 
         "components": components,
 

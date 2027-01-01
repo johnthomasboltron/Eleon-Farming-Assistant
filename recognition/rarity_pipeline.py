@@ -2,21 +2,29 @@
 """
 EFA - RARITY RECOGNITION PIPELINE
 
-Combines existing color, shape, and rarity profile
-modules into one diagnostic workflow.
+Reusable image-based recognition interface.
 
-Final rarity classification remains disabled until
-the visual features are validated.
+Supports:
+- Individual image files
+- OpenCV images already held in memory
+- Batch reference testing
+
+Classification remains experimental until independently
+validated against real encounter samples.
 """
 
 import cv2
 import numpy as np
 from pathlib import Path
 
-from rarity_color_classifier import classify_color
-from rarity_shape_classifier import extract_shape_features
-from rarity_profiles import RARITY_PROFILES
-from rarity_decision_engine import decide_rarity
+try:
+    from .rarity_color_classifier import classify_color
+    from .rarity_shape_classifier import extract_shape_features
+    from .rarity_decision_engine import decide_rarity
+except ImportError:
+    from rarity_color_classifier import classify_color
+    from rarity_shape_classifier import extract_shape_features
+    from rarity_decision_engine import decide_rarity
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -30,24 +38,57 @@ SAMPLE_DIR = (
 )
 
 
+def create_color_roi(image):
+    """Create a central-region mask for color analysis."""
+
+    height, width = image.shape[:2]
+
+    mask = np.zeros((height, width), dtype=np.uint8)
+
+    x1 = int(width * 0.15)
+    x2 = int(width * 0.85)
+
+    y1 = int(height * 0.15)
+    y2 = int(height * 0.85)
+
+    mask[y1:y2, x1:x2] = 255
+
+    return mask
 
 
-def analyze_frame(image_path):
+def analyze_image(image, image_name="live_frame", save_debug=False):
+    """
+    Analyze an image already loaded into OpenCV.
 
-    image = cv2.imread(str(image_path))
+    Input:
+        image: BGR NumPy image
+        image_name: descriptive image identifier
+        save_debug: optionally save the experimental shape mask
+    """
 
     if image is None:
-        raise ValueError(
-            f"Could not load image: {image_path}"
-        )
+        raise ValueError("Image is empty.")
 
-    # Detect the emblem components first.
+    if not isinstance(image, np.ndarray):
+        raise TypeError("Expected an OpenCV NumPy image.")
+
+    if image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError("Expected a three-channel BGR image.")
+
+    # Stage 1: Color analysis
+    color_roi = create_color_roi(image)
+
+    color_result = classify_color(
+        image,
+        mask=color_roi
+    )
+
+    # Stage 2: Shape analysis
     shape_result = extract_shape_features(image)
 
-    # Use the same detected pixels for color analysis.
     emblem_mask = shape_result.get("emblem_mask")
 
-    if emblem_mask is not None:
+    if save_debug and emblem_mask is not None:
 
         mask_path = (
             PROJECT_ROOT
@@ -57,36 +98,44 @@ def analyze_frame(image_path):
             / "emblem_mask_debug.png"
         )
 
-        cv2.imwrite(
-            str(mask_path),
-            emblem_mask
-        )
+        cv2.imwrite(str(mask_path), emblem_mask)
 
-        print(f"\nEmblem mask saved: {mask_path}")
-
-    color_result = classify_color(
-        image,
-        mask=emblem_mask
-    )
-
-    # Remove the pixel array from the printed report.
+    # Remove image data from the returned report.
     shape_result.pop("emblem_mask", None)
 
-        # Make a provisional rarity decision.
+    # Stage 3: Decision
     decision = decide_rarity(
         color_result,
         shape_result
     )
 
     return {
-        "image": image_path.name,
+        "image": image_name,
         "color": color_result,
         "shape": shape_result,
+        "status": decision["status"],
         "final_rarity": decision["rarity"],
         "confidence": decision["confidence"],
         "reason": decision["reason"],
         "decision_evidence": decision["evidence"]
     }
+
+
+def analyze_frame(image_path, save_debug=True):
+    """Load an image file and pass it to the reusable image analyzer."""
+
+    image_path = Path(image_path)
+
+    image = cv2.imread(str(image_path))
+
+    if image is None:
+        raise ValueError(f"Could not load image: {image_path}")
+
+    return analyze_image(
+        image,
+        image_name=image_path.name,
+        save_debug=save_debug
+    )
 
 
 def print_report(result):
@@ -96,12 +145,15 @@ def print_report(result):
     print("========================================")
 
     print(f"Image: {result['image']}")
+    print(f"Status: {result['status']}")
 
     print("\nCOLOR EVIDENCE")
+
     for key, value in result["color"].items():
         print(f"{key}: {value}")
 
     print("\nSHAPE EVIDENCE")
+
     for key, value in result["shape"].items():
 
         if key == "radial_profile":
@@ -115,16 +167,52 @@ def print_report(result):
     print(f"Reason: {result['reason']}")
 
     print("\nDecision evidence:")
+
     for item in result["decision_evidence"]:
         print(f"- {item}")
 
 
 if __name__ == "__main__":
 
-    image_path = SAMPLE_DIR / "symbol_07.png"
+    image_paths = sorted(
+        list(SAMPLE_DIR.glob("*.png")) +
+        list(SAMPLE_DIR.glob("*.jpg")) +
+        list(SAMPLE_DIR.glob("*.jpeg"))
+    )
 
-    result = analyze_frame(image_path)
+    print("EFA - BATCH RARITY RECOGNITION")
+    print("=" * 45)
+    print(f"Samples found: {len(image_paths)}")
 
-    print_report(result)
+    if not image_paths:
+        print("No image samples found.")
+        raise SystemExit(1)
+
+    results = []
+
+    for image_path in image_paths:
+
+        print(f"\nProcessing: {image_path.name}")
+
+        try:
+            result = analyze_frame(image_path)
+            results.append(result)
+            print_report(result)
+
+        except Exception as error:
+            print(f"ERROR processing {image_path.name}: {error}")
+
+    print("\n========================================")
+    print(" BATCH SUMMARY")
+    print("========================================")
+
+    for result in results:
+
+        print(
+            f"{result['image']}: "
+            f"{result['status']} - "
+            f"{result['final_rarity']} "
+            f"({result['confidence']})"
+        )
 
     print("\nPIPELINE EXECUTION COMPLETED")
