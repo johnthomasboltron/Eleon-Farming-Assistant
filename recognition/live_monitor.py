@@ -18,7 +18,12 @@ import cv2
 import numpy as np
 from PIL import ImageGrab
 
-from encounter_recognizer import EncounterRecognizer
+try:
+    from .encounter_recognizer import EncounterRecognizer
+    from .rarity_pipeline import analyze_image
+except ImportError:
+    from encounter_recognizer import EncounterRecognizer
+    from rarity_pipeline import analyze_image
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -30,7 +35,7 @@ CAPTURE_INTERVAL = 0.12
 MOTION_THRESHOLD = 0.025
 PIXEL_DIFFERENCE_THRESHOLD = 22
 REQUIRED_ACTIVE_FRAMES = 2
-QUIET_RESET_SECONDS = 0.7
+QUIET_RESET_SECONDS = 1.2
 
 ROI = {
     "x1": 0.15,
@@ -85,7 +90,12 @@ def calculate_motion(previous, current):
     return changed_pixels / total_pixels
 
 
-def save_event(frames, motion_scores, recognizer=None):
+def save_event(
+    frames,
+    motion_scores,
+    recognizer=None,
+    event_callback=None,
+):
     """Save an event and analyze its encounter sequence."""
 
     if not frames:
@@ -94,10 +104,18 @@ def save_event(frames, motion_scores, recognizer=None):
     recognition = None
 
     if recognizer is not None:
-        scores = [
-            recognizer.score_frame(frame)
-            for frame in frames
+        scored_frames = [
+            (index, frame, recognizer.score_frame(frame))
+            for index, frame in enumerate(frames)
         ]
+
+        valid_frames = [
+            (index, frame, score)
+            for index, frame, score in scored_frames
+            if score is not None
+        ]
+
+        scores = [score for _, _, score in valid_frames]
 
         whole_event_analysis = recognizer.analyze_scores(scores)
         local_analysis = recognizer.analyze_local_windows(scores)
@@ -106,6 +124,47 @@ def save_event(frames, motion_scores, recognizer=None):
             whole_event_analysis.get("detected", False)
             or local_analysis.get("detected", False)
         )
+
+        rarity_analysis = None
+        match_location = None
+
+        if detected and valid_frames:
+
+            peak_frame = (
+                local_analysis.get("peak_frame")
+                if local_analysis.get("detected")
+                else whole_event_analysis.get("peak_frame")
+            )
+
+            if peak_frame is not None:
+
+                original_index, peak_image, _ = valid_frames[
+                    peak_frame - 1
+                ]
+
+                match_location = recognizer.locate_match(peak_image)
+
+                if match_location is not None:
+
+                    x, y, width, height = match_location["bbox"]
+
+                    emblem_crop = peak_image[
+                        y:y + height,
+                        x:x + width
+                    ].copy()
+
+                    try:
+                        rarity_analysis = analyze_image(
+                            emblem_crop,
+                            image_name="detected_encounter_emblem",
+                            localization_score=match_location["score"]
+                        )
+
+                    except Exception as error:
+                        rarity_analysis = {
+                            "status": "ANALYSIS_ERROR",
+                            "error": str(error)
+                        }
 
         recognition = {
             "status": (
@@ -121,6 +180,8 @@ def save_event(frames, motion_scores, recognizer=None):
             ),
             "whole_event": whole_event_analysis,
             "local_windows": local_analysis,
+            "match_location": match_location,
+            "rarity_analysis": rarity_analysis,
         }
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -181,8 +242,15 @@ def save_event(frames, motion_scores, recognizer=None):
     else:
         print("Recognition: NO SEQUENCE MATCH")
 
+    # Notify the dashboard after the event has been saved.
+    if event_callback is not None:
+        try:
+            event_callback(metadata)
+        except Exception as error:
+            print(f"Event callback error: {error}")
 
-def run_live_monitor():
+
+def run_live_monitor(stop_event=None, event_callback=None):
 
     print("\n======================================")
     print(" EFA - LIVE ENCOUNTER MONITOR")
@@ -210,10 +278,19 @@ def run_live_monitor():
     event_frames = []
     event_scores = []
 
-    try:
-        while True:
+    pre_event_frames = []
+    pre_event_scores = []
 
-            time.sleep(CAPTURE_INTERVAL)
+    PRE_EVENT_BUFFER_SIZE = 5
+
+    try:
+        while stop_event is None or not stop_event.is_set():
+
+            if stop_event is not None:
+                if stop_event.wait(CAPTURE_INTERVAL):
+                    break
+            else:
+                time.sleep(CAPTURE_INTERVAL)
 
             frame = capture_screen()
             current_region = prepare_motion_region(frame)
@@ -225,6 +302,16 @@ def run_live_monitor():
 
             previous_region = current_region
 
+            captured_region = extract_screen_region(frame)
+
+            # Keep recent frames before an event is confirmed.
+            pre_event_frames.append(captured_region.copy())
+            pre_event_scores.append(motion_score)
+
+            if len(pre_event_frames) > PRE_EVENT_BUFFER_SIZE:
+                pre_event_frames.pop(0)
+                pre_event_scores.pop(0)
+
             if motion_score >= MOTION_THRESHOLD:
 
                 active_frames += 1
@@ -235,15 +322,15 @@ def run_live_monitor():
                     and active_frames >= REQUIRED_ACTIVE_FRAMES
                 ):
                     event_active = True
-                    event_frames = []
-                    event_scores = []
+
+                    # Include frames captured before motion confirmation.
+                    event_frames = list(pre_event_frames)
+                    event_scores = list(pre_event_scores)
 
                     print("\nMotion event started...")
 
-                if event_active:
-                    event_frames.append(
-                        extract_screen_region(frame)
-                    )
+                elif event_active:
+                    event_frames.append(captured_region)
                     event_scores.append(motion_score)
 
             else:
@@ -263,6 +350,7 @@ def run_live_monitor():
                             event_frames,
                             event_scores,
                             recognizer,
+                            event_callback,
                         )
 
                         event_active = False
@@ -270,23 +358,26 @@ def run_live_monitor():
                         event_frames = []
                         event_scores = []
 
+                        # Start a fresh pre-event history.
+                        pre_event_frames = []
+                        pre_event_scores = []
+
                         print("Monitoring for next event...")
 
     except KeyboardInterrupt:
+        print("\nKeyboard interrupt received.")
 
+    finally:
         if event_active and event_frames:
-            print(
-                "\nSaving the incomplete event before stopping..."
-            )
+            print("\nSaving the incomplete event before stopping...")
             save_event(
                 event_frames,
                 event_scores,
                 recognizer,
+                event_callback,
             )
 
         print("\nMonitoring stopped.")
-
-    finally:
         print("EFA live monitor closed.")
 
 

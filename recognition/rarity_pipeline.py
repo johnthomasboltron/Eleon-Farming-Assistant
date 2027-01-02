@@ -56,7 +56,13 @@ def create_color_roi(image):
     return mask
 
 
-def analyze_image(image, image_name="live_frame", save_debug=False):
+def analyze_image(
+    image,
+    image_name="live_frame",
+    save_debug=False,
+    localization_score=None,
+    min_localization_score=0.45
+):
     """
     Analyze an image already loaded into OpenCV.
 
@@ -75,6 +81,23 @@ def analyze_image(image, image_name="live_frame", save_debug=False):
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("Expected a three-channel BGR image.")
 
+    if localization_score is not None:
+        if localization_score < min_localization_score:
+            return {
+                "image": image_name,
+                "color": {},
+                "shape": {},
+                "status": "LOW_LOCALIZATION_CONFIDENCE",
+                "final_rarity": "UNKNOWN",
+                "confidence": 0.0,
+                "reason": (
+                    f"Template similarity {localization_score:.4f} "
+                    f"is below the required "
+                    f"{min_localization_score:.4f}."
+                ),
+                "decision_evidence": []
+            }
+
     # Stage 1: Color analysis
     color_roi = create_color_roi(image)
 
@@ -89,7 +112,6 @@ def analyze_image(image, image_name="live_frame", save_debug=False):
     emblem_mask = shape_result.get("emblem_mask")
 
     if save_debug and emblem_mask is not None:
-
         mask_path = (
             PROJECT_ROOT
             / "screenshots"
@@ -155,7 +177,6 @@ def print_report(result):
     print("\nSHAPE EVIDENCE")
 
     for key, value in result["shape"].items():
-
         if key == "radial_profile":
             continue
 
@@ -207,7 +228,6 @@ if __name__ == "__main__":
     print("========================================")
 
     for result in results:
-
         print(
             f"{result['image']}: "
             f"{result['status']} - "

@@ -2,9 +2,13 @@ import customtkinter as ctk
 from pathlib import Path
 from datetime import datetime
 import sys
+import threading
+import queue
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+from recognition.live_monitor import run_live_monitor
 
 from efa_statistics.tracker import (
     load_data,
@@ -55,6 +59,12 @@ class EleonAssistant(ctk.CTk):
         self.session_elapsed = 0
         self.session_encounters = 0
         self.session_rare_plus = 0
+
+        # Live monitoring state
+        self.monitor_running = False
+        self.monitor_stop_event = threading.Event()
+        self.monitor_thread = None
+        self.event_queue = queue.Queue()
 
         self.build_sidebar()
         self.build_main_content()
@@ -162,6 +172,68 @@ class EleonAssistant(ctk.CTk):
             font=("Arial", 13),
             text_color=MUTED
         ).pack(anchor="w", pady=(3, 20))
+
+                # Live monitoring panel
+        monitor_frame = ctk.CTkFrame(
+            self.main,
+            fg_color=PANEL,
+            corner_radius=12
+        )
+        monitor_frame.pack(fill="x", pady=(0, 15))
+
+        ctk.CTkLabel(
+            monitor_frame,
+            text="LIVE MONITORING",
+            font=("Arial", 12, "bold"),
+            text_color=MUTED
+        ).pack(anchor="w", padx=20, pady=(15, 5))
+
+        self.monitor_status_label = ctk.CTkLabel(
+            monitor_frame,
+            text="STOPPED",
+            font=("Arial", 20, "bold"),
+            text_color=MUTED
+        )
+        self.monitor_status_label.pack(anchor="w", padx=20)
+
+        self.monitor_event_label = ctk.CTkLabel(
+            monitor_frame,
+            text="No events detected yet.",
+            font=("Arial", 12),
+            text_color=MUTED
+        )
+        self.monitor_event_label.pack(
+            anchor="w",
+            padx=20,
+            pady=(5, 0)
+        )
+
+        monitor_buttons = ctk.CTkFrame(
+            monitor_frame,
+            fg_color="transparent"
+        )
+        monitor_buttons.pack(
+            fill="x",
+            padx=20,
+            pady=(12, 15)
+        )
+
+        self.start_monitor_button = ctk.CTkButton(
+            monitor_buttons,
+            text="START MONITORING",
+            fg_color=GREEN,
+            command=self.start_monitoring
+        )
+        self.start_monitor_button.pack(side="left", padx=(0, 10))
+
+        self.stop_monitor_button = ctk.CTkButton(
+            monitor_buttons,
+            text="STOP MONITORING",
+            fg_color="#B94B4B",
+            command=self.stop_monitoring,
+            state="disabled"
+        )
+        self.stop_monitor_button.pack(side="left")
 
         # Route selection
         route_frame = ctk.CTkFrame(
@@ -410,6 +482,116 @@ class EleonAssistant(ctk.CTk):
             text_color=GREEN
         )
         self.status.pack(anchor="w", pady=5)
+
+    def start_monitoring(self):
+        if self.monitor_running:
+            return
+
+        self.monitor_stop_event = threading.Event()
+        self.monitor_running = True
+
+        self.monitor_status_label.configure(
+            text="RUNNING",
+            text_color=GREEN
+        )
+
+        self.start_monitor_button.configure(state="disabled")
+        self.stop_monitor_button.configure(state="normal")
+
+        self.monitor_thread = threading.Thread(
+            target=self._monitor_worker,
+            daemon=True
+        )
+        self.monitor_thread.start()
+        self.after(500, self.process_monitor_events)
+
+    def _monitor_worker(self):
+        try:
+            run_live_monitor(
+                self.monitor_stop_event,
+                event_callback=self.event_queue.put
+            )
+        except Exception as error:
+            message = str(error)
+            self.after(
+                0,
+                lambda msg=message: self._monitor_failed(msg)
+            )
+        else:
+            self.after(0, self._monitor_finished)
+    
+    def process_monitor_events(self):
+        while not self.event_queue.empty():
+            try:
+                metadata = self.event_queue.get_nowait()
+                self.display_monitor_event(metadata)
+            except queue.Empty:
+                break
+
+        if self.monitor_running or not self.event_queue.empty():
+            self.after(500, self.process_monitor_events)
+    
+    def display_monitor_event(self, metadata):
+        recognition = metadata.get("encounter_analysis") or {}
+        rarity_analysis = recognition.get("rarity_analysis") or {}
+
+        if recognition.get("detected"):
+            rarity = rarity_analysis.get(
+                "final_rarity",
+                "UNKNOWN"
+            )
+
+            similarity = recognition.get(
+                "peak_similarity",
+                0.0
+            )
+
+            self.monitor_event_label.configure(
+                text=(
+                    f"Encounter detected | "
+                    f"Rarity: {rarity} (provisional) | "
+                    f"Match: {similarity:.2f}"
+                ),
+                text_color=GREEN
+            )
+        else:
+            self.monitor_event_label.configure(
+                text="Motion event saved | No encounter confirmed.",
+                text_color=MUTED
+            )
+
+    def _monitor_finished(self):
+        self.monitor_running = False
+
+        self.monitor_status_label.configure(
+            text="STOPPED",
+            text_color=MUTED
+        )
+
+        self.start_monitor_button.configure(state="normal")
+        self.stop_monitor_button.configure(state="disabled")
+
+    def _monitor_failed(self, message):
+        self._monitor_finished()
+
+        self.monitor_status_label.configure(
+            text="ERROR",
+            text_color="#E56C6C"
+        )
+
+        print("Monitor error:", message)
+
+    def stop_monitoring(self):
+        if not self.monitor_running:
+            return
+
+        self.monitor_status_label.configure(
+            text="STOPPING...",
+            text_color="#E7B83D"
+        )
+
+        self.stop_monitor_button.configure(state="disabled")
+        self.monitor_stop_event.set()
 
     def refresh_dashboard(self, _value=None):
 

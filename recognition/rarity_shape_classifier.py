@@ -27,70 +27,55 @@ MIN_COLOR_VALUE = 35
 
 
 def create_emblem_mask(image):
+    """
+    Isolate the dark central encounter emblem.
 
-    height, width = image.shape[:2]
-
-    hsv = cv2.cvtColor(
-        image,
-        cv2.COLOR_BGR2HSV
-    )
+    Uses the center pixel to select the connected dark
+    silhouette, excluding disconnected decorative regions.
+    """
 
     gray = cv2.cvtColor(
         image,
         cv2.COLOR_BGR2GRAY
     )
 
-    # Focus on the central emblem and reduce
-    # interference from surrounding particles.
-    x1 = int(width * ROI_MARGIN_X)
-    x2 = int(width * (1 - ROI_MARGIN_X))
+    height, width = gray.shape
 
-    y1 = int(height * ROI_MARGIN_Y)
-    y2 = int(height * (1 - ROI_MARGIN_Y))
+    # The emblem occupies the center of the detected crop.
+    center_x = width // 2
+    center_y = height // 2
 
-    roi = np.zeros(
-        (height, width),
-        dtype=np.uint8
-    )
+    # Detect dark pixels belonging to the emblem.
+    DARK_THRESHOLD = 105
 
-    roi[y1:y2, x1:x2] = 255
-
-    # Detect bright grayscale emblem regions.
-    gray_roi = gray[y1:y2, x1:x2]
-
-    otsu_threshold, _ = cv2.threshold(
-        gray_roi,
-        0,
-        255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-
-    gray_threshold = max(
-        MIN_GRAY_THRESHOLD,
-        otsu_threshold
-    )
-
-    gray_mask = gray >= gray_threshold
-
-    # Detect colored emblem regions.
-    saturation = hsv[:, :, 1]
-    value = hsv[:, :, 2]
-
-    color_mask = (
-        (saturation >= MIN_SATURATION) &
-        (value >= MIN_COLOR_VALUE)
-    )
-
-    combined = (
-        gray_mask | color_mask
+    dark_mask = (
+        gray <= DARK_THRESHOLD
     ).astype(np.uint8) * 255
 
-    combined = cv2.bitwise_and(
-        combined,
-        roi
+    # Label connected dark regions.
+    count, labels, stats, centroids = (
+        cv2.connectedComponentsWithStats(
+            dark_mask,
+            connectivity=8
+        )
     )
 
-    return combined
+    # Find the dark component containing the image center.
+    center_label = labels[center_y, center_x]
+
+    if center_label == 0:
+        return np.zeros(
+            (height, width),
+            dtype=np.uint8
+        )
+
+    emblem_mask = np.where(
+        labels == center_label,
+        255,
+        0
+    ).astype(np.uint8)
+
+    return emblem_mask
 
 
 def extract_components(mask):

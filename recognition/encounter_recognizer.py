@@ -62,6 +62,39 @@ class EncounterRecognizer:
 
         return float(np.max(result))
 
+    def locate_match(self, frame):
+        """Return the strongest template match and its bounding box."""
+
+        if frame is None:
+            return None
+
+        if len(frame.shape) == 3:
+            frame = cv2.cvtColor(
+                frame,
+                cv2.COLOR_BGR2GRAY
+            )
+
+        th, tw = self.template.shape
+        h, w = frame.shape
+
+        if th > h or tw > w:
+            return None
+
+        result = cv2.matchTemplate(
+            frame,
+            self.template,
+            cv2.TM_CCOEFF_NORMED
+        )
+
+        _, max_score, _, max_location = cv2.minMaxLoc(result)
+
+        x, y = max_location
+
+        return {
+            "score": float(max_score),
+            "bbox": [x, y, tw, th]
+        }
+
     def analyze_scores(self, scores):
         scores = [
             float(s) for s in scores

@@ -9,10 +9,16 @@ Color-based rarity identification remains provisional.
 Shape evidence is diagnostic until independently validated.
 """
 
-from rarity_profiles import (
-    RARITY_PROFILES,
-    UNKNOWN_PROFILE
-)
+try:
+    from .rarity_profiles import (
+        RARITY_PROFILES,
+        UNKNOWN_PROFILE
+    )
+except ImportError:
+    from rarity_profiles import (
+        RARITY_PROFILES,
+        UNKNOWN_PROFILE
+    )
 
 
 MIN_COLOR_CONFIDENCE = 0.35
